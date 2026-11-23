@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin:0; padding:0; background:transparent; font-family:'IBM Plex Sans','Segoe UI',system-ui,sans-serif; color:#E4E8E3; overflow:hidden; }
+  #root { width:100%; }
+  .btn { display:flex; align-items:center; justify-content:center; gap:9px; width:100%; height:38px; border-radius:4px; box-sizing:border-box; font-size:14px; font-weight:500; cursor:pointer; white-space:nowrap; background:#3FBF93; color:#06150F; border:1px solid #3FBF93; font-family:inherit; }
+  .btn:hover { background:#56CFA6; border-color:#56CFA6; }
+  .btn.warn { background:transparent; color:#D8A64B; border:1px solid #D8A64B; }
+  .btn.busy { background:transparent; color:#D8A64B; border:1px solid #2E3732; cursor:default; }
+  .acct { border-top:1px solid #212825; padding:12px 6px 0; box-sizing:border-box; }
+  .acct .st { display:flex; align-items:center; gap:8px; font-size:13px; color:#E4E8E3; }
+  .acct .ad { font-family:'IBM Plex Mono',ui-monospace,Menlo,monospace; font-size:12.5px; color:#C9D1CB; margin-top:6px; }
+  .acct .bl { font-size:12.5px; color:#8B968F; margin-top:3px; }
+  .dot { width:8px; height:8px; border-radius:50%; background:#3FBF93; flex:0 0 auto; }
+  .dot.warn { background:#D8A64B; }
+  svg { flex:none; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+(function () {
+  'use strict';
+  var TARGET_CHAIN = 31337;
+  var RPC = 'http://127.0.0.1:8545';
+  var state = { account: null, chainId: null, balance: null, hasProvider: false, lastTx: null, error: null };
+  var handledTx = null, busy = false, initialized = false, listening = false, lastPublished = '';
+  var root = document.getElementById('root');
+
+  function post(type, payload) {
+    var m = { isStreamlitMessage: true, type: type };
+    for (var k in payload) { m[k] = payload[k]; }
+    window.parent.postMessage(m, '*');
+  }
+  function setHeight(h) { post('streamlit:setFrameHeight', { height: h }); }
+  function getEth() {
+    try { if (window.ethereum) { return window.ethereum; } } catch (e) {}
+    try { if (window.parent && window.parent.ethereum) { return window.parent.ethereum; } } catch (e) {}
+    return null;
+  }
+  function shortAddr(a) { return a ? a.slice(0, 5) + '...' + a.slice(-5) : ''; }
+  function hexChain() { return '0x' + TARGET_CHAIN.toString(16); }
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function errMsg(e) {
+    if (!e) { return 'Kesalahan tidak diketahui'; }
+    if (e.code === 4001) { return 'Transaksi ditolak oleh pengguna di MetaMask.'; }
+    var m = (e.data && e.data.message) || (e.error && e.error.message) || e.message || String(e);
+    return String(m).slice(0, 400);
+  }
+  function publish() {
+    var s = JSON.stringify(state);
+    if (s === lastPublished) { return; }
+    lastPublished = s;
+    post('streamlit:setComponentValue', { value: JSON.parse(s), dataType: 'json' });
+  }
+
+  async function ensureChain(p) {
+    var cur = await p.request({ method: 'eth_chainId' });
+    if (cur && cur.toLowerCase() === hexChain()) { return; }
+    try {
+      await p.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: hexChain() }] });
+    } catch (err) {
+      if (err && (err.code === 4902 || err.code === -32603)) {
+        await p.request({
+          method: 'wallet_addEthereumChain',
+          params: [{
+            chainId: hexChain(),
+            chainName: 'Hardhat Local',
+            nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+            rpcUrls: [RPC]
+          }]
+        });
+      } else { throw err; }
+    }
+  }
+
+  var WALLET_ICON = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/></svg>';
+
+  function render() {
+    var p = getEth();
+    var compact = window.innerWidth < 130;
+    var out = '', h = 40;
+    function lbl(t) { return compact ? '' : '<span>' + t + '</span>'; }
+    if (busy) {
+      out = '<div class="btn busy" title="Menunggu konfirmasi MetaMask">' + WALLET_ICON + lbl('Menunggu MetaMask') + '</div>';
+    } else if (!p) {
+      out = '<div class="btn" id="install" title="Install MetaMask">' + WALLET_ICON + lbl('Install MetaMask') + '</div>';
+    } else if (!state.account) {
+      out = '<div class="btn" id="connect" title="Connect MetaMask">' + WALLET_ICON + lbl('Connect MetaMask') + '</div>';
+    } else if (state.chainId !== TARGET_CHAIN) {
+      out = '<div class="btn warn" id="switch" title="Ganti ke Hardhat (31337)">' + WALLET_ICON + lbl('Ganti ke Hardhat') + '</div>';
+    } else if (compact) {
+      out = '<div class="btn busy" title="' + state.account + '" style="color:#3FBF93">' + WALLET_ICON + '</div>';
+    } else {
+      var bal = state.balance ? (parseInt(state.balance, 16) / 1e18).toFixed(4) + ' ETH' : '';
+      out = '<div class="acct"><div class="st"><span class="dot"></span>Terhubung</div>' +
+            '<div class="ad">' + shortAddr(state.account) + '</div>' +
+            (bal ? '<div class="bl">' + bal + '</div>' : '') + '</div>';
+      h = 78;
+    }
+    root.innerHTML = out;
+    var a = document.getElementById('connect'); if (a) { a.onclick = connect; }
+    var b = document.getElementById('install'); if (b) { b.onclick = function () { window.open('https://metamask.io/download/', '_blank'); }; }
+    var c = document.getElementById('switch'); if (c) { c.onclick = switchChain; }
+    setHeight(h);
+  }
+
+  async function refresh() {
+    var p = getEth();
+    state.hasProvider = !!p;
+    if (p) {
+      try {
+        var accs = await p.request({ method: 'eth_accounts' });
+        state.account = (accs && accs.length) ? accs[0] : null;
+        state.chainId = parseInt(await p.request({ method: 'eth_chainId' }), 16);
+        state.balance = state.account ? await p.request({ method: 'eth_getBalance', params: [state.account, 'latest'] }) : null;
+        state.error = null;
+        if (!listening && p.on) {
+          listening = true;
+          p.on('accountsChanged', function () { refresh(); });
+          p.on('chainChanged', function () { refresh(); });
+        }
+      } catch (e) { state.error = errMsg(e); }
+    }
+    render();
+    publish();
+  }
+
+  async function connect() {
+    var p = getEth();
+    if (!p) { window.open('https://metamask.io/download/', '_blank'); return; }
+    busy = true; render();
+    try {
+      await p.request({ method: 'eth_requestAccounts' });
+      try { await ensureChain(p); } catch (e2) { state.error = errMsg(e2); }
+    } catch (e) { state.error = errMsg(e); }
+    busy = false;
+    await refresh();
+  }
+
+  async function switchChain() {
+    var p = getEth();
+    if (!p) { return; }
+    try { await ensureChain(p); } catch (e) { state.error = errMsg(e); }
+    await refresh();
+  }
+
+  async function handleTx(tx) {
+    if (!tx || !tx.id || tx.id === handledTx) { return; }
+    handledTx = tx.id;
+    var res = { id: tx.id, label: tx.label || '', status: 'gagal', hash: null, error: null, block: null, gasUsed: null, time: Date.now() };
+    var p = getEth();
+    if (!p) {
+      res.error = 'MetaMask tidak terdeteksi di browser ini.';
+      state.lastTx = res; render(); publish(); return;
+    }
+    busy = true; render();
+    try {
+      var accs = await p.request({ method: 'eth_requestAccounts' });
+      await ensureChain(p);
+      var params = { from: accs[0], to: tx.to, data: tx.data, value: tx.value || '0x0', gas: '0x7A1200' };
+      var hash = await p.request({ method: 'eth_sendTransaction', params: [params] });
+      res.hash = hash;
+      var receipt = null;
+      for (var i = 0; i < 60; i++) {
+        receipt = await p.request({ method: 'eth_getTransactionReceipt', params: [hash] });
+        if (receipt) { break; }
+        await sleep(1000);
+      }
+      if (receipt) {
+        res.status = (receipt.status === '0x1') ? 'berhasil' : 'gagal';
+        res.block = parseInt(receipt.blockNumber, 16);
+        res.gasUsed = parseInt(receipt.gasUsed, 16);
+        if (res.status === 'gagal') {
+          res.error = 'Transaksi di-revert oleh smart contract (cek peran validator, ID duplikat, atau vote ganda).';
+        }
+      } else {
+        res.status = 'pending';
+        res.error = 'Receipt belum diterima setelah 60 detik.';
+      }
+    } catch (err) {
+      res.status = 'gagal';
+      res.error = errMsg(err);
+    }
+    busy = false;
+    state.lastTx = res;
+    try {
+      var accs2 = await p.request({ method: 'eth_accounts' });
+      state.account = (accs2 && accs2.length) ? accs2[0] : state.account;
+      if (state.account) { state.balance = await p.request({ method: 'eth_getBalance', params: [state.account, 'latest'] }); }
+      state.chainId = parseInt(await p.request({ method: 'eth_chainId' }), 16);
+    } catch (e3) {}
+    render();
+    publish();
+  }
+
+  window.addEventListener('message', function (ev) {
+    var d = ev.data;
+    if (!d || d.type !== 'streamlit:render') { return; }
+    var args = d.args || {};
+    if (args.chain_id) { TARGET_CHAIN = args.chain_id; }
+    if (args.rpc_url) { RPC = args.rpc_url; }
+    if (!initialized) { initialized = true; refresh(); }
+    if (args.tx_request) { handleTx(args.tx_request); }
+  });
+
+  post('streamlit:componentReady', { apiVersion: 1 });
+  setHeight(40);
+  render();
+  window.addEventListener('resize', render);
+})();
+</script>
+</body>
+</html>

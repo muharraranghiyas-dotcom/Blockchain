@@ -1,17 +1,18 @@
-node_modules
-.env
+# Python
+.venv/
+.venv_baru/
+venv/
+__pycache__/
+*.pyc
 
-# Hardhat files
-/cache
-/artifacts
+# Folder yang sudah ada di GitHub
+/pertemuan2/
+/pertemuan3/
 
-# TypeChain files
-/typechain
-/typechain-types
-
-# solidity-coverage files
-/coverage
-/coverage.json
-
-# Hardhat Ignition default folder for deployments against a local node
-ignition/deployments/chain-31337
+# File lokal
+deployment.json
+media_uploads/
+.streamlit/secrets.toml
+/node_modules/
+/artifacts/
+/cache/

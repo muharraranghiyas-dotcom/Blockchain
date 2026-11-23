@@ -4,21 +4,16 @@ const path = require("path");
 
 async function main() {
   console.log("Memulai deployment BlockchainHakCipta...");
+  const ContractFactory = await hre.ethers.getContractFactory("BlockchainHakCipta");
 
-  const ContractFactory =
-    await hre.ethers.getContractFactory("BlockchainHakCipta");
-
-  // Constructor tidak membutuhkan argumen
   const contract = await ContractFactory.deploy();
-
   await contract.waitForDeployment();
 
   const contractAddress = await contract.getAddress();
-
   console.log("Deployment berhasil!");
-  console.log("Alamat kontrak:", contractAddress);
+  console.log("Alamat Kontrak (Contract Address):", contractAddress);
 
-  // Simpan alamat kontrak ke deployment.json
+  // Simpan alamat kontrak ke deployment.json 
   const deploymentData = {
     contractName: "BlockchainHakCipta",
     address: contractAddress,
@@ -26,12 +21,7 @@ async function main() {
     chainId: 31337,
   };
 
-  const deploymentPath = path.join(
-    __dirname,
-    "..",
-    "deployment.json"
-  );
-
+  const deploymentPath = path.join(__dirname, "..", "deployment.json");
   fs.writeFileSync(
     deploymentPath,
     JSON.stringify(deploymentData, null, 2)
