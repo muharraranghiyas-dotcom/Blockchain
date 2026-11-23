@@ -160,7 +160,7 @@
     try {
       var accs = await p.request({ method: 'eth_requestAccounts' });
       await ensureChain(p);
-      var params = { from: accs[0], to: tx.to, data: tx.data, value: tx.value || '0x0' };
+      var params = { from: accs[0], to: tx.to, data: tx.data, value: tx.value || '0x0', gas: '0x7A1200' };
       var hash = await p.request({ method: 'eth_sendTransaction', params: [params] });
       res.hash = hash;
       var receipt = null;

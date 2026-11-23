@@ -746,7 +746,7 @@ COMPONENT_HTML = r"""<!DOCTYPE html>
     try {
       var accs = await p.request({ method: 'eth_requestAccounts' });
       await ensureChain(p);
-      var params = { from: accs[0], to: tx.to, data: tx.data, value: tx.value || '0x0' };
+      var params = { from: accs[0], to: tx.to, data: tx.data, value: tx.value || '0x0', gas: '0x7A1200' };
       var hash = await p.request({ method: 'eth_sendTransaction', params: [params] });
       res.hash = hash;
       var receipt = null;
@@ -1272,7 +1272,7 @@ def show_flash():
             pass
 
 
-def submit_tx(ctx, wallet, label, fn_name, args, kind, extra=None):
+def submit_tx(ctx, wallet, label, fn_name, args, kind, extra=None, value_wei=0):
     if not wallet["connected"]:
         st.warning("Hubungkan MetaMask terlebih dahulu (tombol Connect MetaMask di sidebar).")
         return
@@ -1281,14 +1281,20 @@ def submit_tx(ctx, wallet, label, fn_name, args, kind, extra=None):
     except Exception as exc:
         st.error(f"Gagal meng-encode transaksi {fn_name}: {exc}")
         return
+
     req = {
         "id": uuid.uuid4().hex,
         "label": label,
         "to": ctx["address"],
         "data": data,
-        "value": "0x0",
+        "value": hex(int(value_wei)),
     }
-    st.session_state["pending_tx"] = {"req": req, "kind": kind, "extra": extra or {}}
+
+    st.session_state["pending_tx"] = {
+        "req": req,
+        "kind": kind,
+        "extra": extra or {},
+    }
     rerun()
 
 
@@ -1570,6 +1576,14 @@ def page_dashboard(ctx, snap, wallet, meta):
         sec("Royalti per lagu", f"8 teratas, dalam {SATUAN}")
         ranked = sorted(songs.values(), key=lambda s: s["total"], reverse=True)[:8]
         md(rank_html([(s["judul"], s["total"]) for s in ranked]))
+
+        sec("Royalti per pencipta", f"total berdasarkan karya, dalam {SATUAN}")
+        creator_totals = {}
+        for song in songs.values():
+            creator = str(song.get("aktor") or "Tidak diketahui").strip() or "Tidak diketahui"
+            creator_totals[creator] = creator_totals.get(creator, 0) + int(song.get("total", 0))
+        creator_ranked = sorted(creator_totals.items(), key=lambda item: item[1], reverse=True)[:8]
+        md(rank_html(creator_ranked))
     with right:
         sec("Jaringan dan konsensus")
         md(
@@ -1832,8 +1846,10 @@ def page_register(ctx, snap, wallet, meta, pending):
     with right:
         sec("Voting validator", f'konsensus {snap["konsensus"]}, {snap["n_val"]} validator')
         menunggu = [p for p in snap["proposals"] if p["status"] == 0]
+        is_validator = False
         if wallet["connected"]:
             isv = sc(c, "isValidator", wallet["account"], default=None)
+            is_validator = bool(isv)
             if isv:
                 role = badge("ok", "Validator")
             elif isv is False:
@@ -1859,9 +1875,9 @@ def page_register(ctx, snap, wallet, meta, pending):
                 )
             )
             v1, v2 = st.columns(2)
-            if v1.button("Setuju", key=f"vote_y_{p['pid']}", type="primary", disabled=busy):
+            if v1.button("Setuju", key=f"vote_y_{p['pid']}", type="primary", disabled=(busy or not wallet["connected"] or not is_validator)):
                 submit_tx(ctx, wallet, f"Vote SETUJU proposal #{p['pid']} ({d['judul']})", "vote", [p["pid"], True], "vote")
-            if v2.button("Tolak", key=f"vote_n_{p['pid']}", disabled=busy):
+            if v2.button("Tolak", key=f"vote_n_{p['pid']}", disabled=(busy or not wallet["connected"] or not is_validator)):
                 submit_tx(ctx, wallet, f"Vote TOLAK proposal #{p['pid']} ({d['judul']})", "vote", [p["pid"], False], "vote")
         done = [p for p in snap["proposals"] if p["status"] != 0]
         if done:
@@ -2067,7 +2083,7 @@ def page_distribution(ctx, snap, wallet, meta, pending):
     if not songs:
         md(empty("Belum ada royalti", "Distribusi muncul setelah lagu disetujui dan pemutarannya dicatat."))
     else:
-        md(h(f'<div class="legend"><span>Pencipta</span><span class="b">Label</span></div>'))
+        md(h(f'<div class="legdef pageend"><span>Pencipta</span><span class="b">Label</span></div>'))
         rows = []
         for s in songs:
             p_amt = s["total"] * persen // 100
@@ -2101,14 +2117,53 @@ def page_distribution(ctx, snap, wallet, meta, pending):
         tv = int(st.number_input("Tarif baru per pemutaran", min_value=0, value=int(cur) if cur is not None else 1, step=1, key=f"tarif_v_{tj}"))
         if not is_owner and wallet["connected"]:
             st.caption("Biasanya hanya owner kontrak yang boleh mengubah tarif.")
-        if st.button("Simpan tarif", key="btn_tarif", disabled=busy):
+        if st.button("Simpan tarif", key="btn_tarif", disabled=(busy or not wallet["connected"] or not is_owner)):
             submit_tx(ctx, wallet, f"Set tarif {tj} = {tv}", "setTarif", [JENIS.index(tj), tv], "setTarif")
 
         sec("Rasio pencipta", f"saat ini pencipta {persen}%, label {100 - persen}%")
         pv = int(st.number_input("Persen pencipta (%)", min_value=0, max_value=100, value=int(persen), step=1, key="persen_v"))
-        if st.button("Simpan rasio", key="btn_persen", disabled=busy):
-            submit_tx(ctx, wallet, f"Set persen pencipta = {pv}%", "setPersenPencipta", [pv], "setPersenPencipta")
+        if st.button("Simpan rasio", key="btn_persen", disabled=(busy or not wallet["connected"] or not is_owner)):
+            submit_tx(ctx, wallet, f"Set persen pencipta = {pv}", "setPersenPencipta", [pv], "setPersenPencipta")
 
+        sec("Pengaturan label", "Alamat wallet penerima bagian label")
+
+        alamat_label = st.text_input(
+            "Alamat wallet label",
+            key="alamat_label_v"
+        )
+
+        if st.button(
+            "Simpan alamat label",
+            key="btn_label",
+            disabled=(busy or not wallet["connected"] or not is_owner)
+        ):
+            submit_tx(
+                ctx, wallet, "Mengatur alamat label",
+                "setPenerimaLabel", [alamat_label], "setPenerimaLabel"
+            )
+
+        sec("Deposit dana royalti", "Mengisi saldo kontrak menggunakan ETH")
+
+        jumlah_deposit = st.number_input(
+            "Jumlah deposit ETH",
+            min_value=0.0,
+            value=0.01,
+            step=0.01,
+            key="deposit_v"
+        )
+
+        if st.button(
+            "Deposit ETH",
+            key="btn_deposit",
+            disabled=(busy or not wallet["connected"] or not is_owner)
+        ):
+            submit_tx(
+                ctx, wallet, f"Deposit {jumlah_deposit} ETH",
+                "depositRoyalti", [], "depositRoyalti",
+                value_wei=int(jumlah_deposit * 10**18)
+            )
+
+    
     with right:
         sec("Catat pemutaran", "dikirim sebagai transaksi MetaMask")
         ids = list(snap["songs"].keys())
@@ -2133,6 +2188,31 @@ def page_distribution(ctx, snap, wallet, meta, pending):
                 submit_tx(
                     ctx, wallet, f"Catat pemutaran lagu #{lid} ({lj}) x {fmt_num(ln)}", "catatPemutaran",
                     [int(lid), JENIS.index(lj), ln], "catatPemutaran",
+                )
+        sec("Pembayaran royalti", "Pembayaran bagian pencipta dan label melalui smart contract")
+
+        ids_bayar = list(snap["songs"].keys())
+
+        if not ids_bayar:
+            md(empty("Belum ada lagu", "Lagu harus terdaftar terlebih dahulu."))
+        else:
+            id_bayar = st.selectbox(
+                "Pilih lagu untuk dibayar",
+                ids_bayar,
+                format_func=lambda i: f"#{i} {snap['songs'][i]['judul']}",
+                key="bayar_lagu"
+            )
+
+            if st.button(
+                "Bayar Royalti",
+                key="btn_bayar_royalti",
+                disabled=(busy or not wallet["connected"] or not is_owner)
+            ):
+                submit_tx(
+                    ctx, wallet,
+                    f"Bayar royalti lagu #{id_bayar}",
+                    "bayarRoyalti", [int(id_bayar)],
+                    "bayarRoyalti"
                 )
 
 
