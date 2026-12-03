@@ -9,6 +9,17 @@ module.exports = {
         enabled: true,
         runs: 200,
       },
+      modelChecker: {
+        engine: "chc",
+        targets: [
+          "assert",
+          "underflow",
+          "overflow",
+          "divByZero",
+          "outOfBounds"
+        ],
+        timeout: 20000
+      }
     },
   },
   networks: {

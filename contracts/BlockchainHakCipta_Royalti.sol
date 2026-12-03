@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
+pragma experimental SMTChecker;
 
 import "@openzeppelin/contracts/token/ERC721/ERC721.sol";
 
@@ -88,8 +89,9 @@ contract BlockchainHakCipta is ERC721 {
         address label,
         uint256 bagianPencipta,
         uint256 bagianLabel
-);
+    );
     event PenerimaLabelDiubah(address label);
+
     // ===================== MODIFIER =====================
     modifier onlyOwner() {
         require(msg.sender == owner, "Hanya owner");
@@ -170,6 +172,10 @@ contract BlockchainHakCipta is ERC721 {
             tolak: 0
         }));
 
+        // Invariansi SMTChecker: Jumlah proposal selalu bertambah 1 & ID lagu terkunci
+        assert(proposals.length == idProposal + 1);
+        assert(idLaguDipakai[idLagu]);
+
         emit ProposalDiajukan(idProposal, idLagu, msg.sender);
     }
 
@@ -243,6 +249,10 @@ contract BlockchainHakCipta is ERC721 {
             validator: validator,
             konsensus: k
         }));
+
+        // Invariansi SMTChecker: Panjang chain selalu bertambah 1 (append-only)
+        assert(chain.length == idx + 1);
+
         emit BlokDitambah(idx, h, validator);
 
         if (d.idLagu != 0) {
@@ -282,8 +292,14 @@ contract BlockchainHakCipta is ERC721 {
         uint256 tarif = tarifPerPemutaran[jenis];
         require(tarif > 0, "Tarif belum diatur");
 
+        uint256 royaltiSebelum = totalRoyalti[idLagu];
         royalti = jumlahPemutaran * tarif;
         totalRoyalti[idLagu] += royalti;
+
+        // Invariansi SMTChecker: Akumulasi totalRoyalti tidak pernah berkurang
+        assert(totalRoyalti[idLagu] == royaltiSebelum + royalti);
+        assert(totalRoyalti[idLagu] > royaltiSebelum);
+
         emit PemutaranDicatat(idLagu, jenis, jumlahPemutaran, royalti, totalRoyalti[idLagu]);
     }
 
@@ -303,54 +319,51 @@ contract BlockchainHakCipta is ERC721 {
         penerimaPencipta = ownerOf(idLaguToToken[idLagu]);
     }
 
-     // ===================== PEMBAYARAN ROYALTI =====================
+    // ===================== PEMBAYARAN ROYALTI =====================
+    function setPenerimaLabel(address alamatLabel) external onlyOwner {
+        require(alamatLabel != address(0), "Alamat label kosong");
+        penerimaLabel = alamatLabel;
+        emit PenerimaLabelDiubah(alamatLabel);
+    }
 
-function setPenerimaLabel(address alamatLabel) external onlyOwner {
-    require(alamatLabel != address(0), "Alamat label kosong");
-    penerimaLabel = alamatLabel;
-    emit PenerimaLabelDiubah(alamatLabel);
-}
+    function depositRoyalti() external payable onlyOwner {
+        require(msg.value > 0, "Dana harus > 0");
+        emit DanaRoyaltiMasuk(msg.sender, msg.value);
+    }
 
-function depositRoyalti() external payable onlyOwner {
-    require(msg.value > 0, "Dana harus > 0");
-    emit DanaRoyaltiMasuk(msg.sender, msg.value);
-}
+    function bayarRoyalti(uint256 idLagu) external onlyOwner {
+        require(idLaguToToken[idLagu] != 0, "Lagu belum terdaftar");
+        require(!royaltiSudahDibayar[idLagu], "Sudah dibayar");
+        require(penerimaLabel != address(0), "Alamat label belum diatur");
 
-function bayarRoyalti(uint256 idLagu) external onlyOwner {
-    require(idLaguToToken[idLagu] != 0, "Lagu belum terdaftar");
-    require(!royaltiSudahDibayar[idLagu], "Sudah dibayar");
-    require(penerimaLabel != address(0), "Alamat label belum diatur");
+        (uint256 bagianPencipta, uint256 bagianLabel) = hitungBagiHasil(idLagu);
 
-    (uint256 bagianPencipta, uint256 bagianLabel) =
-        hitungBagiHasil(idLagu);
+        address pencipta = ownerOf(idLaguToToken[idLagu]);
+        uint256 totalBayar = bagianPencipta + bagianLabel;
 
-    address pencipta = ownerOf(idLaguToToken[idLagu]);
-    uint256 totalBayar = bagianPencipta + bagianLabel;
+        require(totalBayar > 0, "Royalti kosong");
+        require(address(this).balance >= totalBayar, "Saldo kontrak kurang");
 
-    require(totalBayar > 0, "Royalti kosong");
-    require(address(this).balance >= totalBayar, "Saldo kontrak kurang");
+        royaltiSudahDibayar[idLagu] = true;
 
-    royaltiSudahDibayar[idLagu] = true;
+        (bool suksesPencipta, ) = payable(pencipta).call{
+            value: bagianPencipta
+        }("");
+        require(suksesPencipta, "Pembayaran pencipta gagal");
 
-    (bool suksesPencipta, ) = payable(pencipta).call{
-        value: bagianPencipta
-    }("");
-    require(suksesPencipta, "Pembayaran pencipta gagal");
+        (bool suksesLabel, ) = payable(penerimaLabel).call{
+            value: bagianLabel
+        }("");
+        require(suksesLabel, "Pembayaran label gagal");
 
-    (bool suksesLabel, ) = payable(penerimaLabel).call{
-        value: bagianLabel
-    }("");
-    require(suksesLabel, "Pembayaran label gagal");
-
-    emit RoyaltiDibayar(
-        idLagu,
-        pencipta,
-        penerimaLabel,
-        bagianPencipta,
-        bagianLabel
-    );
-}
-
+        emit RoyaltiDibayar(
+            idLagu,
+            pencipta,
+            penerimaLabel,
+            bagianPencipta,
+            bagianLabel
+        );
+    }
 
     // ===================== BACA DATA =====================
     function jumlahBlok() external view returns (uint256) {
